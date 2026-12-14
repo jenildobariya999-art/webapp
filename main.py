@@ -428,7 +428,7 @@ def default_welcome():
         f"{EMOJI_PENDING} Accept Pending Join Requests\n\n"
         f"{EMOJI_ROCKET} Approves every new join request automatically, 24/7\n"
         f"{EMOJI_BOLT} Clears old pending requests in bulk\n\n"
-        f"{EMOJI_BY} Powered By <b>Jenil Dobariya</b>"
+        f"{EMOJI_BY} Powered By <b>Ꮇꫝsτᴇʀ</b>"
     )
 
 
@@ -681,7 +681,7 @@ def s_admin(uid, fname):
             [
                 [btn("Approval Message", "EMOJI_EDIT", "act:g_ap", style="success"), btn("Preview", "EMOJI_EYE", "act:pv_ap")],
                 [btn("Welcome Message", "EMOJI_EDIT", "act:g_wl"), btn("Banner Image", "EMOJI_IMAGE", "act:banner")],
-                [btn("Links", "EMOJI_LINK", "go:a_links")],
+                [btn("Links", "EMOJI_LINK", "go:a_links"), btn("All Channels", "EMOJI_CHANNEL", "go:a_chans", style="primary")],
                 [
                     btn(f"DM: {'ON' if dm_on else 'OFF'}", "EMOJI_BELL", "act:t_dm"),
                     btn(f"Admin Alerts: {'ON' if notify_on else 'OFF'}", "EMOJI_BELL", "act:t_notify"),
@@ -709,11 +709,121 @@ def s_a_links(uid, fname):
     )
 
 
+# ------------------------------------------------------------------ admin: all channels list
+CH_PER_PAGE = 5
+_CH_TYPE = {"channel": "Channel", "supergroup": "Group", "group": "Group"}
+
+
+async def _chan_live(ctx, cid):
+    """Live info from Telegram (None if the bot can no longer see the chat)."""
+    try:
+        c = await ctx.bot.get_chat(int(cid))
+    except Exception:
+        return None, None
+    try:
+        n = await ctx.bot.get_chat_member_count(int(cid))
+    except Exception:
+        n = None
+    return c, n
+
+
+def _chan_data(cid, info, chat, members):
+    un = (getattr(chat, "username", None) if chat else None) or info.get("username")
+    link = f"https://t.me/{un}" if un else (getattr(chat, "invite_link", None) if chat else None)
+    ctype = (getattr(chat, "type", None) if chat else None) or info.get("type") or ""
+    pend = getattr(chat, "pending_join_request_count", None) if chat else None
+    return {
+        "id": cid,
+        "title": (getattr(chat, "title", None) if chat else None) or info.get("title") or "Unknown",
+        "type": _CH_TYPE.get(ctype, ctype.capitalize() if ctype else "Chat"),
+        "username": un,
+        "link": link,
+        "owner": info.get("owner"),
+        "auto": info.get("auto", True),
+        "approved": info.get("approved", 0),
+        "pending": pend,
+        "members": members,
+        "alive": chat is not None,
+    }
+
+
+async def render_a_chans(ctx, user, chat_id, page=0, msg=None):
+    items = list(DB["chats"].items())[::-1]  # newest first
+    total = len(items)
+    pages = max(1, -(-total // CH_PER_PAGE))
+    page = max(0, min(page, pages - 1))
+    chunk = items[page * CH_PER_PAGE:(page + 1) * CH_PER_PAGE]
+    lives = await asyncio.gather(*[_chan_live(ctx, cid) for cid, _ in chunk])
+
+    blocks = []
+    for i, ((cid, info), (chat, members)) in enumerate(zip(chunk, lives)):
+        d = _chan_data(cid, info, chat, members)
+        link = f'<a href="{esc(d["link"])}">{esc(d["link"])}</a>' if d["link"] else "<i>private - no link available</i>"
+        owner = f'<a href="tg://user?id={d["owner"]}">{d["owner"]}</a>' if d["owner"] else "?"
+        warn = "" if d["alive"] else f"\n{EMOJI_FAILED} <i>Bot cannot access this chat right now</i>"
+        blocks.append(
+            f"<blockquote><b>{page * CH_PER_PAGE + i + 1}. {esc(d['title'])}</b> [{esc(d['type'])}]\n"
+            f"{EMOJI_KEY} ID: <code>{esc(d['id'])}</code>\n"
+            f"{EMOJI_CHECK} Username: {('@' + esc(d['username'])) if d['username'] else '<i>none</i>'}\n"
+            f"{EMOJI_LINK} Link: {link}\n"
+            f"{EMOJI_CROWN} Added by: {owner}\n"
+            f"{EMOJI_SWAP} Auto Approve: <b>{'ON' if d['auto'] else 'OFF'}</b>\n"
+            f"{EMOJI_BOLT} Pending: <b>{d['pending'] if d['pending'] is not None else '?'}</b>   "
+            f"{EMOJI_GROUP} Members: <b>{d['members'] if d['members'] is not None else '?'}</b>\n"
+            f"{EMOJI_SUCCESS} Approved via bot: <b>{d['approved']}</b>{warn}</blockquote>"
+        )
+    body = "\n".join(blocks) if blocks else "<i>No channels connected yet.</i>"
+    text = f"{EMOJI_CHANNEL} <b>All Channels</b> ({total})  -  Page {page + 1}/{pages}\n\n{body}"
+
+    def kb():
+        nav = []
+        if page > 0:
+            nav.append(btn("Prev", None, f"act:ach:{page - 1}"))
+        nav.append(btn(f"{page + 1}/{pages}", "EMOJI_SWAP", f"act:ach:{page}"))
+        if page < pages - 1:
+            nav.append(btn("Next", None, f"act:ach:{page + 1}"))
+        return Markup([
+            nav,
+            [btn("Export List (.txt)", "EMOJI_BULK", "act:ach_x", style="success")],
+            [btn("Back", "EMOJI_BACK", "go:admin")],
+        ])
+
+    await render(ctx, chat_id, text, kb, msg=msg)
+
+
+async def export_chans(ctx, uid):
+    items = list(DB["chats"].items())
+    sem = asyncio.Semaphore(10)
+
+    async def one(cid, info):
+        async with sem:
+            chat, members = await _chan_live(ctx, cid)
+        return _chan_data(cid, info, chat, members)
+
+    rows = await asyncio.gather(*[one(cid, info) for cid, info in items])
+    out = [f"All channels/groups where the bot is admin: {len(rows)}", "=" * 50, ""]
+    for n, d in enumerate(rows, 1):
+        out += [
+            f"{n}. {d['title']} [{d['type']}]",
+            f"   ID           : {d['id']}",
+            f"   Username     : {('@' + d['username']) if d['username'] else '-'}",
+            f"   Link         : {d['link'] or '-'}",
+            f"   Added by (ID): {d['owner'] or '-'}",
+            f"   Auto Approve : {'ON' if d['auto'] else 'OFF'}",
+            f"   Pending      : {d['pending'] if d['pending'] is not None else '?'}",
+            f"   Members      : {d['members'] if d['members'] is not None else '?'}",
+            f"   Approved     : {d['approved']}",
+            f"   Bot access   : {'yes' if d['alive'] else 'NO (check admin rights)'}",
+            "",
+        ]
+    await ctx.bot.send_document(uid, document="\n".join(out).encode("utf-8"), filename="channels.txt", caption=f"📋 {len(rows)} channels")
+
+
 SCREENS = {
     "home": s_home, "bulk": s_bulk, "help": s_help,
     "admin": s_admin, "a_links": s_a_links,
 }
-ADMIN_SCREENS = {"admin", "a_links"}
+ADMIN_SCREENS = {"admin", "a_links", "a_chans"}
 
 
 async def goto(ctx, user, chat_id, name, msg=None):
@@ -721,6 +831,8 @@ async def goto(ctx, user, chat_id, name, msg=None):
         name = "home"
     if name == "channels":
         return await render_channels(ctx, user, chat_id, msg=msg)
+    if name == "a_chans":
+        return await render_a_chans(ctx, user, chat_id, 0, msg=msg)
     text, kb = SCREENS[name](user.id, user.first_name or "User")
     await render(ctx, chat_id, text, kb, msg=msg)
 
@@ -778,6 +890,7 @@ async def on_my_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
         old = DB["chats"].get(str(chat.id), {})
         DB["chats"][str(chat.id)] = {
             "owner": m.from_user.id, "title": chat.title,
+            "username": chat.username, "type": chat.type,
             "auto": old.get("auto", True), "approved": old.get("approved", 0),
         }
         save_chat(chat.id)
@@ -905,6 +1018,14 @@ async def on_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await q.answer("Admin only.", show_alert=True)
     await q.answer()
 
+    if act.startswith("ach:"):
+        return await render_a_chans(context, user, chat_id, int(act.split(":")[1]), msg=msg)
+    if act == "ach_x":
+        try:
+            await export_chans(context, uid)
+        except Exception as ex:
+            await context.bot.send_message(uid, f"❌ Export error: {esc(str(ex)[:200])}", parse_mode=HTML)
+        return
     if act == "pv_ap":
         try:
             await send_tpl(context.bot, uid, tpl(), user.first_name or "User", "Demo Channel", prefix="👁 <b>Preview:</b>\n\n")
