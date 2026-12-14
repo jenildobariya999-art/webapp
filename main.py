@@ -738,12 +738,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
     req = update.chat_join_request
     user, chat = req.from_user, req.chat
     info = DB["chats"].get(str(chat.id), {})
-    if info.get("auto", True) is False:
-        return  # the channel owner switched auto-approve OFF - the request stays pending
+    auto_on = info.get("auto", True) is not False
 
-    # 1) INSTANT DM: request aate hi message nikal do, approval ka wait nahi.
-    #    req.user_chat_id se bot us user ko DM kar sakta hai (Telegram isko request ke baad kuch minute allow karta hai).
-    #    Ye background task me chalta hai, isliye approve() ko block nahi karta - dono saath me chalte hain.
+    # 1) INSTANT DM: har new request par turant message - auto-approve ON ho ya OFF, approval ka wait nahi.
+    #    req.user_chat_id se bot user ko DM kar sakta hai (user ne bot start kiya ho ya nahi).
+    #    Background task me chalta hai, isliye approve() ko block nahi karta.
     if DB["g"]["dm"]:
         kb = None
         if chat.username:
@@ -752,7 +751,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
             dm(context.bot, req.user_chat_id, tpl(), user.first_name or "User", chat.title or "channel", kb)
         )
 
-    # 2) Approve (DM ke saath parallel)
+    # 2) Auto-approve OFF -> sirf DM gaya, request pending rahegi
+    if not auto_on:
+        return
+
+    # 3) Auto-approve ON -> approve (DM ke saath parallel)
     try:
         await req.approve()
         DB["stats"]["approved"] += 1
