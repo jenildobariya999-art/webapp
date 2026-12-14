@@ -369,7 +369,7 @@ def fwd_chat(msg):
     return getattr(msg, "forward_from_chat", None)
 
 
-_dm_sem = asyncio.Semaphore(15)
+_dm_sem = asyncio.Semaphore(30)
 
 
 async def send_tpl(bot, chat_id, t, name=None, chat=None, kb=None, prefix=""):
@@ -740,6 +740,19 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
     info = DB["chats"].get(str(chat.id), {})
     if info.get("auto", True) is False:
         return  # the channel owner switched auto-approve OFF - the request stays pending
+
+    # 1) INSTANT DM: request aate hi message nikal do, approval ka wait nahi.
+    #    req.user_chat_id se bot us user ko DM kar sakta hai (Telegram isko request ke baad kuch minute allow karta hai).
+    #    Ye background task me chalta hai, isliye approve() ko block nahi karta - dono saath me chalte hain.
+    if DB["g"]["dm"]:
+        kb = None
+        if chat.username:
+            kb = Markup([[btn("Open " + (chat.title or "Channel")[:20], "EMOJI_CHANNEL", url=f"https://t.me/{chat.username}")]])
+        context.application.create_task(
+            dm(context.bot, req.user_chat_id, tpl(), user.first_name or "User", chat.title or "channel", kb)
+        )
+
+    # 2) Approve (DM ke saath parallel)
     try:
         await req.approve()
         DB["stats"]["approved"] += 1
@@ -750,14 +763,6 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save()
     except Exception as ex:
         log.warning("join request error: %s", ex)
-        return
-    if DB["g"]["dm"]:
-        kb = None
-        if chat.username:
-            kb = Markup([[btn("Open " + (chat.title or "Channel")[:20], "EMOJI_CHANNEL", url=f"https://t.me/{chat.username}")]])
-        context.application.create_task(
-            dm(context.bot, req.user_chat_id, tpl(), user.first_name or "User", chat.title or "channel", kb)
-        )
 
 
 async def on_my_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
